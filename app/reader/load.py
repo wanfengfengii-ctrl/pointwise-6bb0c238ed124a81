@@ -1,3 +1,4 @@
+from app.packets import interrupt_layout_problem
 from app.runtime import writing
 from app.seat_store import LoadedShow, ShowRows
 
@@ -18,10 +19,13 @@ class ReaderShows:
         self.database = database
         self.rows = ShowRows(database, ReaderShow)
 
-    def load(self, show_id, edition):
+    def load(self, show_id, edition, interruptible=False):
         with writing(self.database):
-            show = self.rows.bind(show_id, edition)
-            if show.edition != edition:
+            problem = interrupt_layout_problem(edition) if interruptible else None
+            if problem is not None:
+                raise ReaderLoadConflict(problem)
+            show = self.rows.bind(show_id, edition, interruptible)
+            if show.edition != edition or show.interruptible != interruptible:
                 raise ReaderLoadConflict('reader already loaded another edition for this show')
             return show
 

@@ -7,6 +7,7 @@ from app.editions.payload import (
     FixedEdition, edition_fingerprint, export_fixed_edition, parse_fixed_edition,
 )
 from app.runtime import writing
+from app.packet_store import initialize_packets
 
 
 def initialize_seat(database, role):
@@ -29,9 +30,18 @@ def initialize_seat(database, role):
                 show_id TEXT PRIMARY KEY,
                 edition_json TEXT NOT NULL,
                 edition_fingerprint TEXT NOT NULL,
-                next_round INTEGER NOT NULL CHECK (next_round >= 1)
+                next_round INTEGER NOT NULL CHECK (next_round >= 1),
+                interruptible INTEGER NOT NULL DEFAULT 0 CHECK (interruptible IN (0, 1))
             )
         ''')
+        columns = {
+            row['name'] for row in database.execute('PRAGMA table_info(seat_shows)').fetchall()
+        }
+        if 'interruptible' not in columns:
+            database.execute(
+                'ALTER TABLE seat_shows ADD COLUMN '
+                'interruptible INTEGER NOT NULL DEFAULT 0 CHECK (interruptible IN (0, 1))'
+            )
         database.execute('''
             CREATE TABLE IF NOT EXISTS seat_receipts (
                 receipt_id TEXT PRIMARY KEY,
@@ -47,6 +57,7 @@ def initialize_seat(database, role):
                 UNIQUE (show_id, round_number)
             )
         ''')
+        initialize_packets(database)
 
 
 @dataclass(frozen=True)
@@ -55,6 +66,7 @@ class LoadedShow:
     edition: FixedEdition
     edition_fingerprint: str
     next_round: int
+    interruptible: bool = False
 
     def export_load(self):
         return {'show_id': self.show_id, 'edition_id': self.edition.edition_id, 'first_round': 1}
@@ -65,11 +77,15 @@ class ShowRows:
         self.database = database
         self.show_class = show_class
 
-    def bind(self, show_id, edition):
+    def bind(self, show_id, edition, interruptible=False):
         self.database.execute(
-            '''INSERT INTO seat_shows (show_id, edition_json, edition_fingerprint, next_round)
-               VALUES (?, ?, ?, 1) ON CONFLICT(show_id) DO NOTHING''',
-            (show_id, json.dumps(export_fixed_edition(edition)), edition_fingerprint(edition)),
+            '''INSERT INTO seat_shows (
+                   show_id, edition_json, edition_fingerprint, next_round, interruptible
+               ) VALUES (?, ?, ?, 1, ?) ON CONFLICT(show_id) DO NOTHING''',
+            (
+                show_id, json.dumps(export_fixed_edition(edition)),
+                edition_fingerprint(edition), int(interruptible),
+            ),
         )
         return self.get(show_id)
 
@@ -81,7 +97,7 @@ class ShowRows:
             return None
         return self.show_class(
             row['show_id'], parse_fixed_edition(json.loads(row['edition_json'])),
-            row['edition_fingerprint'], row['next_round'],
+            row['edition_fingerprint'], row['next_round'], bool(row['interruptible']),
         )
 
     def advance(self, show_id, expected_round):
